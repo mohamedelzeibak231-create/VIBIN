@@ -8,7 +8,7 @@
 
   var SUPABASE_URL = "https://fomasnzofymhafhomdux.supabase.co";
   var SUPABASE_ANON_KEY = "sb_publishable_2i35gbEiTyxxSG98TcDRjg_YeHnI3S_";
-  var TICK_MS = 3000, MAX_LEN = 1000, MAX_IMG_MB = 10, MAX_VID_MB = 50;
+  var TICK_MS = 3000, MAX_LEN = 1000, MAX_IMG_MB = 10, MAX_VID_MB = 1024;
   // Optional: paste a free GIPHY API key (developers.giphy.com) to turn on GIF search.
   // Without a key the GIF tab lets people paste a GIF link instead.
   var GIPHY_KEY = "NePCSITZ6MJKq9L7M51qMq5kPKHd9T9M";
@@ -34,7 +34,8 @@
     image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
     phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/>',
     video: '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>',
-    ban: '<circle cx="12" cy="12" r="10"/><path d="M4.9 4.9l14.2 14.2"/>'
+    ban: '<circle cx="12" cy="12" r="10"/><path d="M4.9 4.9l14.2 14.2"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>'
   };
   function svg(name, size) {
     return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + PATHS[name] + '</svg>';
@@ -372,6 +373,25 @@
     });
   }
 
+  /* ---------- save a picture / GIF / video to the device ---------- */
+  function saveMedia(m) {
+    var url = m.media_url, ext = ((url.split("?")[0].split(".").pop() || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 4)) || (m.kind === "video" ? "mp4" : "jpg");
+    var fname = "vibin-" + (m.kind === "video" ? "video" : m.kind === "gif" ? "gif" : "photo") + "-" + Date.now() + "." + ext;
+    function click(href, blank) {
+      var a = document.createElement("a"); a.href = href; a.download = fname; a.rel = "noopener";
+      if (blank) a.target = "_blank";
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    if (url.indexOf(SUPABASE_URL + "/storage/") === 0) {
+      /* Supabase sends the file as a download (no big copy held in memory, fine for large videos) */
+      click(url + "?download=" + encodeURIComponent(fname)); toast("Saving..."); return;
+    }
+    toast("Saving...");
+    fetch(url).then(function (r) { if (!r.ok) throw 0; return r.blob(); }).then(function (b) {
+      var u = URL.createObjectURL(b); click(u); setTimeout(function () { URL.revokeObjectURL(u); }, 4000);
+    }).catch(function () { window.open(url, "_blank", "noopener"); toast("Press and hold, or right-click, to save"); });
+  }
+
   /* ---------- bubbles, reactions ---------- */
   function msgNode(m) {
     var mine = m.sender_id === S.me;
@@ -390,6 +410,11 @@
     else b = el("div", "vm-b " + (mine ? "me" : "them"), m.body);
     row.appendChild(b);
     if (!m.pending) {
+      if ((m.kind === "image" || m.kind === "gif" || m.kind === "video") && /^https:\/\//.test(m.media_url || "")) {
+        var sv = el("button", "vm-rb vm-sv"); sv.type = "button"; sv.title = "Save"; sv.setAttribute("aria-label", "Save to your device"); sv.innerHTML = svg("download", 16);
+        sv.addEventListener("click", function () { saveMedia(m); });
+        row.appendChild(sv);
+      }
       var rb = el("button", "vm-rb"); rb.type = "button"; rb.setAttribute("aria-label", "React"); rb.innerHTML = svg("smile", 16);
       rb.addEventListener("click", function () {
         var old = w.querySelector(".vm-bar"); if (old) { old.remove(); return; }
