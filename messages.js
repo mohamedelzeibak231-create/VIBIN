@@ -8,7 +8,7 @@
 
   var SUPABASE_URL = "https://fomasnzofymhafhomdux.supabase.co";
   var SUPABASE_ANON_KEY = "sb_publishable_2i35gbEiTyxxSG98TcDRjg_YeHnI3S_";
-  var TICK_MS = 3000, MAX_LEN = 1000, MAX_IMG_MB = 10;
+  var TICK_MS = 3000, MAX_LEN = 1000, MAX_IMG_MB = 10, MAX_VID_MB = 50;
   // Optional: paste a free GIPHY API key (developers.giphy.com) to turn on GIF search.
   // Without a key the GIF tab lets people paste a GIF link instead.
   var GIPHY_KEY = "NePCSITZ6MJKq9L7M51qMq5kPKHd9T9M";
@@ -261,10 +261,10 @@
     ui.input = document.createElement("input"); ui.input.type = "text"; ui.input.maxLength = MAX_LEN; ui.input.placeholder = "Message @" + name;
     ui.send = el("button"); ui.send.type = "submit"; ui.send.setAttribute("aria-label", "Send"); ui.send.innerHTML = svg("send", 20);
     function ib(icon, label, fn) { var b = el("button", "vm-ib"); b.type = "button"; b.title = label; b.setAttribute("aria-label", label); b.innerHTML = svg(icon, 22); b.addEventListener("click", fn); return b; }
-    ui.file = document.createElement("input"); ui.file.type = "file"; ui.file.accept = "image/*"; ui.file.hidden = true;
+    ui.file = document.createElement("input"); ui.file.type = "file"; ui.file.accept = "image/*,video/*"; ui.file.hidden = true;
     ui.file.addEventListener("change", function () { if (ui.file.files[0]) sendImage(ui.file.files[0]); ui.file.value = ""; });
     form.appendChild(ib("smile", "Emoji, stickers and GIFs", togglePick));
-    form.appendChild(ib("image", "Send a picture", function () { ui.file.click(); }));
+    form.appendChild(ib("image", "Send a picture or video", function () { ui.file.click(); }));
     form.appendChild(ui.file);
     form.appendChild(ui.input); form.appendChild(ui.send);
     form.addEventListener("submit", function (e) { e.preventDefault(); sendMessage(); });
@@ -337,23 +337,39 @@
     var text = ui.input.value.trim(); if (!text) return;
     ui.input.value = ""; sendRaw({ body: text });
   }
+  var VEXT = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/mp4", webm: "video/webm", ogv: "video/ogg" };
+  function fileExt(f) { return ((f.name || "").split(".").pop() || "").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5); }
+  function isVideoFile(f) { return /^video\//.test(f.type) || (!f.type && !!VEXT[fileExt(f)]); }
   function sendImage(file) {
     if (!S.cur || !S.me) return;
-    if (!/^image\//.test(file.type)) { toast("Please choose a picture"); return; }
-    if (file.size > MAX_IMG_MB * 1024 * 1024) { toast("That picture is over " + MAX_IMG_MB + " MB"); return; }
+    var isVid = isVideoFile(file);
+    if (!isVid && !/^image\//.test(file.type)) { toast("Please choose a picture or a video"); return; }
+    if (!isVid && file.size > MAX_IMG_MB * 1024 * 1024) { toast("That picture is over " + MAX_IMG_MB + " MB"); return; }
+    if (isVid && file.size > MAX_VID_MB * 1024 * 1024) { toast("That video is over " + MAX_VID_MB + " MB"); return; }
     var pid = S.cur.id;
     if (!canMsg(pid)) { toast("You can only message friends"); return; }
-    var ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "jpg";
+    var mime = String(file.type || "").split(";")[0].toLowerCase();
+    if (isVid) {
+      /* phones record .mov (quicktime): store it as mp4 so the bucket and all browsers accept it */
+      if (!mime || mime === "video/quicktime" || mime === "video/x-m4v" || mime === "application/octet-stream") mime = VEXT[fileExt(file)] || "video/mp4";
+    }
+    var ext = isVid ? (mime === "video/webm" ? "webm" : mime === "video/ogg" ? "ogv" : "mp4") : (fileExt(file) || "jpg");
     var path = S.me + "/" + Date.now() + "-" + Math.random().toString(36).slice(2, 8) + "." + ext;
-    toast("Sending picture...");
+    toast(isVid ? "Sending video... this can take a moment" : "Sending picture...");
     fetch(SUPABASE_URL + "/storage/v1/object/chat/" + path, {
-      method: "POST", body: file,
-      headers: { apikey: SUPABASE_ANON_KEY, Authorization: "Bearer " + S.token, "Content-Type": file.type, "x-upsert": "false" }
+      method: "POST", body: new Blob([file], { type: mime }),
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: "Bearer " + S.token, "Content-Type": mime, "x-upsert": "false" }
     }).then(function (r) {
-      if (!r.ok) throw new Error("upload");
+      if (!r.ok) return r.text().then(function (t) { var m = ""; try { m = JSON.parse(t).message || ""; } catch (e) {} throw new Error(m || ("HTTP " + r.status)); });
       if (!S.cur || S.cur.id !== pid) return;
-      sendRaw({ body: file.type === "image/gif" ? "GIF" : "Photo", kind: file.type === "image/gif" ? "gif" : "image", media_url: SUPABASE_URL + "/storage/v1/object/public/chat/" + path });
-    }).catch(function () { toast("Could not upload the picture. Run features.sql first."); });
+      var kind = isVid ? "video" : (file.type === "image/gif" ? "gif" : "image");
+      sendRaw({ body: isVid ? "Video" : (kind === "gif" ? "GIF" : "Photo"), kind: kind, media_url: SUPABASE_URL + "/storage/v1/object/public/chat/" + path });
+    }).catch(function (e) {
+      var m = (e && e.message) || "";
+      if (isVid && /mime|not supported/i.test(m)) toast("Videos are blocked in the chat bucket. Run chat-videos.sql in Supabase.");
+      else if (/exceeded|too large|payload|413/i.test(m)) toast("That file is over the storage size limit.");
+      else toast(isVid ? "Could not upload the video. Run chat-videos.sql in Supabase." : "Could not upload the picture. Run features.sql first.");
+    });
   }
 
   /* ---------- bubbles, reactions ---------- */
@@ -365,6 +381,11 @@
       var im = document.createElement("img"); im.src = m.media_url; im.loading = "lazy"; im.alt = m.kind;
       im.addEventListener("click", function () { window.open(m.media_url, "_blank", "noopener"); });
       b.appendChild(im);
+    } else if (m.kind === "video" && /^https:\/\//.test(m.media_url || "")) {
+      b = el("div", "vm-b vm-media vm-vid");
+      var vd = document.createElement("video"); vd.src = m.media_url; vd.controls = true; vd.preload = "metadata"; vd.setAttribute("playsinline", "");
+      vd.addEventListener("play", function () { document.querySelectorAll(".vm-vid video").forEach(function (o) { if (o !== vd) { try { o.pause(); } catch (e) {} } }); });
+      b.appendChild(vd);
     } else if (m.kind === "sticker") b = el("div", "vm-sticker", m.body);
     else b = el("div", "vm-b " + (mine ? "me" : "them"), m.body);
     row.appendChild(b);
@@ -649,6 +670,7 @@
       ".vm-wr{display:flex;align-items:center;gap:4px;max-width:100%}.vm-w.me .vm-wr{flex-direction:row-reverse}",
       ".vm-w .vm-b{max-width:100%}",
       ".vm-media{padding:3px;background:var(--panel2)}.vm-media img{display:block;width:220px;height:220px;max-width:100%;object-fit:cover;border-radius:15px;cursor:pointer}.vm-media.gif img{object-fit:contain}",
+      ".vm-vid video{display:block;width:260px;max-width:100%;max-height:340px;border-radius:15px;background:#000}",
       ".vm-sticker{font-size:64px;line-height:1.1}",
       ".vm-rb{opacity:0;width:26px;height:26px;border-radius:50%;flex:none;color:var(--muted);display:grid;place-items:center}",
       ".vm-wr:hover .vm-rb{opacity:1}@media (hover:none){.vm-rb{opacity:.55}}",
