@@ -1521,13 +1521,15 @@
   function cleanMime(f) {
     var t = String(f.type || "").split(";")[0].trim().toLowerCase();
     if (!t || t === "application/octet-stream") { var m = /\.([a-z0-9]+)$/i.exec(f.name || ""); t = (m && MIME_BY_EXT[m[1].toLowerCase()]) || "video/mp4"; }
+    /* phones record .mov / m4v: store them as mp4 (same H.264 data) so the bucket and every browser accept them */
+    if (t === "video/quicktime" || t === "video/x-m4v" || t === "video/x-quicktime") t = "video/mp4";
     return t;
   }
   function uploadMsg(msg) {
     msg = String(msg || "Upload failed");
     if (/Bucket not found/i.test(msg)) return "Storage is not set up yet. Run setup.sql in Supabase.";
-    if (/mime type|not supported|invalid_mime/i.test(msg)) return "This file type is not allowed in storage yet. Allow video/webm and video/mp4 on the videos bucket (setup.sql / photos.sql).";
-    if (/exceeded the maximum|too large|payload|413/i.test(msg)) return "That file is over the storage size limit (" + MAX_MB + " MB). Try a shorter video.";
+    if (/mime type|not supported|invalid_mime/i.test(msg)) return "Videos are blocked by your Supabase 'videos' bucket. Run fix-videos.sql in the Supabase SQL editor, then try again.";
+    if (/exceeded the maximum|too large|payload|413/i.test(msg)) return "That file is over the storage size limit (" + MAX_MB + " MB). Try a shorter video, or raise the limit in Supabase (Storage settings) and in fix-videos.sql.";
     if (/failed to fetch|network|load failed/i.test(msg)) return "Could not reach storage. Check your connection, and that the videos bucket allows this file type and size.";
     return msg;
   }
